@@ -1,6 +1,6 @@
 {
   "name": "Mark LXXXV Nano Gauntlet",
   "description": "Real-time spatial AR Iron Man Mark LXXXV Nano Gauntlet with MediaPipe 3D hand kinematics, nanoparticle assembly shaders, two-hand relic transfer, Blip disintegration, and Gemini Decisions API.",
-  "requestFramePermissions": ["camera"],
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
