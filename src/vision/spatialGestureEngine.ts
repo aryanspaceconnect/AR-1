@@ -16,6 +16,7 @@ export type SpatialInteractionPhase =
 
 export type SpatialGestureEventType =
   | 'pinch_click'
+  | 'double_pinch'
   | 'pinch_drag_start'
   | 'pinch_drag_move'
   | 'pinch_drag_end'
@@ -98,8 +99,12 @@ export interface SpatialEngineConfig {
   dragStartThresholdNorm: number;
   /** Maximum duration (ms) for a stationary pinch to qualify as a crisp click */
   maxClickDurationMs: number;
-  /** Cooldown (ms) after click to prevent double-bounce triggers */
+  /** Cooldown (ms) after click to prevent single-pinch bounce triggers */
   clickCooldownMs: number;
+  /** Maximum inter-click interval (ms) to classify as a deliberate double_pinch */
+  doublePinchWindowMs: number;
+  /** Maximum normalized screen distance between two pinches to qualify as double_pinch */
+  doublePinchMaxDistNorm: number;
   /** Maximum tracking dropout duration (ms) to coast smoothly before releasing */
   dropoutCoastMaxMs: number;
   /** Horizontal normalized velocity (widths/sec) required for open-palm air swipe */
@@ -123,7 +128,9 @@ export const DEFAULT_SPATIAL_CONFIG: SpatialEngineConfig = {
   maxPinchInitiateSpeedCms: 46,
   dragStartThresholdNorm: 0.026,
   maxClickDurationMs: 680,
-  clickCooldownMs: 210,
+  clickCooldownMs: 135,
+  doublePinchWindowMs: 440,
+  doublePinchMaxDistNorm: 0.085,
   dropoutCoastMaxMs: 220,
   swipeVelocityThreshold: 1.25,
   swipeDistanceThreshold: 0.14,
@@ -182,7 +189,7 @@ function createPerHandState(handedness: Handedness): PerHandTrackerState {
     cursorFilterX: new OneEuroFilter1D(1.35, 0.85, 1.0),
     cursorFilterY: new OneEuroFilter1D(1.35, 0.85, 1.0),
     depthFilter: new OneEuroFilter1D(1.1, 0.25, 1.0),
-    apertureFilter: new OneEuroFilter1D(2.4, 0.5, 1.0),
+    apertureFilter: new OneEuroFilter1D(4.2, 2.2, 1.0),
     smoothX: 0.5,
     smoothY: 0.5,
     vx: 0,
@@ -285,6 +292,9 @@ export class SpatialGestureEngine {
   private lastDragX = 0.5;
   private lastDragY = 0.5;
   private lastClickMs = -10_000;
+  private lastClickX = 0.5;
+  private lastClickY = 0.5;
+  private lastDoublePinchMs = -10_000;
   private lastSwipeMs = -10_000;
   private lastGlanceMs = -10_000;
 
@@ -309,6 +319,9 @@ export class SpatialGestureEngine {
     this.twoHandPrevScale = 1.0;
     this.twoHandScaleFilter.reset();
     this.lastClickMs = -10_000;
+    this.lastClickX = 0.5;
+    this.lastClickY = 0.5;
+    this.lastDoublePinchMs = -10_000;
     this.lastSwipeMs = -10_000;
     this.lastGlanceMs = -10_000;
   }
@@ -826,16 +839,40 @@ export class SpatialGestureEngine {
         });
       } else {
         const holdDurationMs = timestampMs - state.pinchStartMs;
-        const canClick = timestampMs - this.lastClickMs >= this.cfg.clickCooldownMs;
+        const sinceLastClick = timestampMs - this.lastClickMs;
+        const canClick = sinceLastClick >= this.cfg.clickCooldownMs;
         if (holdDurationMs <= this.cfg.maxClickDurationMs && canClick) {
-          this.lastClickMs = timestampMs;
-          events.push({
-            type: 'pinch_click',
-            timestampMs,
-            x: state.pinchAnchorX,
-            y: state.pinchAnchorY,
-            handedness: state.handedness,
-          });
+          const clickDist = Math.hypot(
+            state.pinchAnchorX - this.lastClickX,
+            state.pinchAnchorY - this.lastClickY,
+          );
+          const isDouble =
+            sinceLastClick <= this.cfg.doublePinchWindowMs &&
+            clickDist <= this.cfg.doublePinchMaxDistNorm &&
+            timestampMs - this.lastDoublePinchMs >= 650;
+
+          if (isDouble) {
+            this.lastDoublePinchMs = timestampMs;
+            this.lastClickMs = -10_000;
+            events.push({
+              type: 'double_pinch',
+              timestampMs,
+              x: state.pinchAnchorX,
+              y: state.pinchAnchorY,
+              handedness: state.handedness,
+            });
+          } else {
+            this.lastClickMs = timestampMs;
+            this.lastClickX = state.pinchAnchorX;
+            this.lastClickY = state.pinchAnchorY;
+            events.push({
+              type: 'pinch_click',
+              timestampMs,
+              x: state.pinchAnchorX,
+              y: state.pinchAnchorY,
+              handedness: state.handedness,
+            });
+          }
         }
       }
     }

@@ -1,24 +1,13 @@
 import type { SpatialCursorState } from '../vision/spatialGestureEngine.ts';
-import type { BackSceneSubject } from '../vision/backSceneDetector.ts';
+import type { AddresseeRoute, OpticalMode } from '../services/addresseeEngine.ts';
 import type {
   ConversationSuggestionChip,
-  GlassesContextIntent,
   SpatialAppId,
 } from '../services/glassesTypes.ts';
 
-export type EyewearCameraMode = 'selfie' | 'environment' | 'dual';
+export type EyewearCameraMode = 'environment' | 'selfie' | 'dual';
 export type VoiceLiveStatus = 'idle' | 'connecting' | 'live' | 'error';
-
-export interface SpatialWindowRect {
-  /** Normalized top-left X [0..1] */
-  x: number;
-  /** Normalized top-left Y [0..1] */
-  y: number;
-  /** Scale multiplier from two-hand pinch-zoom or Z-depth push [0.78..1.35] */
-  scale: number;
-  visible: boolean;
-  zIndex: number;
-}
+export type NavManeuverKind = 'straight' | 'left' | 'right' | 'uturn' | 'arrive';
 
 export interface ConversationTurn {
   id: string;
@@ -27,37 +16,47 @@ export interface ConversationTurn {
   timestamp: number;
 }
 
+export interface OpticalFocusLock {
+  x: number;
+  y: number;
+  lockedAtMs: number;
+}
+
 export interface SpatialRouteSummary {
   destinationName: string;
   destinationAddress: string;
   distanceText: string;
   durationText: string;
+  stepDistanceText: string;
   nextStep: string;
+  maneuver: NavManeuverKind;
   travelMode: 'WALKING' | 'DRIVING';
 }
 
 export interface GlassesStoreState {
+  /** Default rear world-facing camera; front camera for face tasks */
   cameraMode: EyewearCameraMode;
+  isDisplayMirrored: boolean;
   cameraActive: boolean;
   hasDualCameras: boolean;
   cameraError: string | null;
 
-  /** Hand-ray spatial cursor state (hidden when no hand is raised) */
+  /** Optical vision shader & hardware controls */
+  opticalMode: OpticalMode;
+  autoOpticalEnabled: boolean;
+  isDarkScene: boolean;
+  zoomLevel: number;
+  zoomHudVisible: boolean;
+  torchOn: boolean;
+  focusPoint: OpticalFocusLock | null;
+
+  /** Hand-ray spatial cursor state (invisible until a hand is raised) */
   cursor: SpatialCursorState;
   handTrackerReady: boolean;
 
-  /** Minimal floating dock visibility (can be toggled by wrist-flip palm glance) */
-  dockVisible: boolean;
-
-  /** Floating spatial glass windows */
-  windows: Record<'map' | 'coach', SpatialWindowRect>;
-  draggingWindow: 'map' | 'coach' | null;
-
-  /** Live Vision Lens object detection reticles */
-  visionLensActive: boolean;
-  detectedSubjects: BackSceneSubject[];
-
-  /** Real-time Gemini Live voice + vision */
+  /** Ambient hands-free speech addressee listener + Gemini Live voice */
+  ambientSpeechActive: boolean;
+  lastAddresseeRoute: AddresseeRoute | null;
   voiceStatus: VoiceLiveStatus;
   voiceError: string | null;
   micLevel: number;
@@ -66,23 +65,22 @@ export interface GlassesStoreState {
   liveAiCaption: string;
   conversationTurns: ConversationTurn[];
 
-  /** Toggleable Live Conversation Coach & Decision Engine */
+  /** Silent whisper coach (only surfaces whispers during human conversation when enabled) */
   suggestionsEnabled: boolean;
-  suggestionsLoading: boolean;
-  activeIntent: GlassesContextIntent;
   whisper: string;
   suggestions: ConversationSuggestionChip[];
-  suggestedPlaceQuery: string | null;
 
-  /** Spatial Map live state */
+  /** Tesla-minimalist turn-by-turn navigation (invisible unless actively navigating) */
+  navActive: boolean;
+  navDestinationQuery: string;
   userLocation: { lat: number; lng: number } | null;
-  locationLabel: string;
-  mapSearchQuery: string;
-  mapZoomStepSignal: { seq: number; delta: number };
   routeSummary: SpatialRouteSummary | null;
   mapsQuotaExceeded: boolean;
 
-  /** Brief transient glass toast (e.g. voice tool executed or swipe feedback) */
+  /** Optional hidden screen-edge fallback drawer (always false by default) */
+  screenTouchSheetOpen: boolean;
+
+  /** Brief transient glass whisper confirmation */
   notice: string | null;
 }
 
@@ -105,25 +103,25 @@ const INITIAL_CURSOR: SpatialCursorState = {
 
 function createInitialState(): GlassesStoreState {
   return {
-    cameraMode: 'selfie',
+    cameraMode: 'environment',
+    isDisplayMirrored: false,
     cameraActive: false,
     hasDualCameras: false,
     cameraError: null,
 
+    opticalMode: 'clear',
+    autoOpticalEnabled: true,
+    isDarkScene: false,
+    zoomLevel: 1.0,
+    zoomHudVisible: false,
+    torchOn: false,
+    focusPoint: null,
+
     cursor: INITIAL_CURSOR,
     handTrackerReady: false,
 
-    dockVisible: true,
-
-    windows: {
-      map: { x: 0.56, y: 0.1, scale: 1.0, visible: false, zIndex: 21 },
-      coach: { x: 0.04, y: 0.12, scale: 1.0, visible: false, zIndex: 20 },
-    },
-    draggingWindow: null,
-
-    visionLensActive: false,
-    detectedSubjects: [],
-
+    ambientSpeechActive: false,
+    lastAddresseeRoute: null,
     voiceStatus: 'idle',
     voiceError: null,
     micLevel: 0,
@@ -133,19 +131,16 @@ function createInitialState(): GlassesStoreState {
     conversationTurns: [],
 
     suggestionsEnabled: false,
-    suggestionsLoading: false,
-    activeIntent: 'stay_silent',
     whisper: '',
     suggestions: [],
-    suggestedPlaceQuery: null,
 
+    navActive: false,
+    navDestinationQuery: '',
     userLocation: null,
-    locationLabel: 'San Francisco',
-    mapSearchQuery: '',
-    mapZoomStepSignal: { seq: 0, delta: 0 },
     routeSummary: null,
     mapsQuotaExceeded: false,
 
+    screenTouchSheetOpen: false,
     notice: null,
   };
 }
@@ -153,8 +148,9 @@ function createInitialState(): GlassesStoreState {
 class GlassesStore {
   private state: GlassesStoreState = createInitialState();
   private listeners = new Set<Listener>();
-  private zCounter = 25;
   private noticeTimer: number | null = null;
+  private zoomHudTimer: number | null = null;
+  private focusTimer: number | null = null;
 
   subscribe = (listener: Listener): (() => void) => {
     this.listeners.add(listener);
@@ -170,7 +166,7 @@ class GlassesStore {
     this.emit();
   }
 
-  showNotice(message: string, durationMs = 2600): void {
+  showNotice(message: string, durationMs = 2400): void {
     if (this.noticeTimer !== null) {
       window.clearTimeout(this.noticeTimer);
     }
@@ -183,68 +179,40 @@ class GlassesStore {
     }, durationMs);
   }
 
-  focusWindow(id: 'map' | 'coach'): void {
-    this.zCounter += 1;
-    const prev = this.state.windows[id];
+  pulseZoomHud(zoomLevel: number, durationMs = 2200): void {
+    if (this.zoomHudTimer !== null) {
+      window.clearTimeout(this.zoomHudTimer);
+    }
+    const clamped = Math.max(1.0, Math.min(6.0, zoomLevel));
     this.state = {
       ...this.state,
-      windows: {
-        ...this.state.windows,
-        [id]: { ...prev, zIndex: this.zCounter },
-      },
+      zoomLevel: clamped,
+      zoomHudVisible: clamped > 1.04,
     };
     this.emit();
+    if (clamped > 1.04) {
+      this.zoomHudTimer = window.setTimeout(() => {
+        this.zoomHudTimer = null;
+        this.state = { ...this.state, zoomHudVisible: false };
+        this.emit();
+      }, durationMs);
+    }
   }
 
-  setWindowVisible(id: 'map' | 'coach', visible: boolean): void {
-    this.zCounter += 1;
-    const prev = this.state.windows[id];
+  pulseFocusPoint(x: number, y: number, durationMs = 2200): void {
+    if (this.focusTimer !== null) {
+      window.clearTimeout(this.focusTimer);
+    }
     this.state = {
       ...this.state,
-      windows: {
-        ...this.state.windows,
-        [id]: { ...prev, visible, zIndex: visible ? this.zCounter : prev.zIndex },
-      },
+      focusPoint: { x, y, lockedAtMs: Date.now() },
     };
     this.emit();
-  }
-
-  moveWindowBy(id: 'map' | 'coach', dxNorm: number, dyNorm: number): void {
-    const prev = this.state.windows[id];
-    const nextX = Math.max(0.02, Math.min(0.72, prev.x + dxNorm));
-    const nextY = Math.max(0.04, Math.min(0.66, prev.y + dyNorm));
-    this.state = {
-      ...this.state,
-      windows: {
-        ...this.state.windows,
-        [id]: { ...prev, x: nextX, y: nextY },
-      },
-    };
-    this.emit();
-  }
-
-  scaleWindowBy(id: 'map' | 'coach', deltaScale: number): void {
-    const prev = this.state.windows[id];
-    const nextScale = Math.max(0.8, Math.min(1.28, prev.scale + deltaScale));
-    this.state = {
-      ...this.state,
-      windows: {
-        ...this.state.windows,
-        [id]: { ...prev, scale: nextScale },
-      },
-    };
-    this.emit();
-  }
-
-  nudgeMapZoom(delta: number): void {
-    this.state = {
-      ...this.state,
-      mapZoomStepSignal: {
-        seq: this.state.mapZoomStepSignal.seq + 1,
-        delta,
-      },
-    };
-    this.emit();
+    this.focusTimer = window.setTimeout(() => {
+      this.focusTimer = null;
+      this.state = { ...this.state, focusPoint: null };
+      this.emit();
+    }, durationMs);
   }
 
   appendTurn(speaker: 'user' | 'assistant' | 'other', text: string): void {
@@ -265,9 +233,9 @@ class GlassesStore {
 
   getActiveApps(): SpatialAppId[] {
     const apps: SpatialAppId[] = [];
-    if (this.state.windows.map.visible) apps.push('map');
-    if (this.state.windows.coach.visible || this.state.suggestionsEnabled) apps.push('coach');
-    if (this.state.visionLensActive) apps.push('lens');
+    if (this.state.navActive) apps.push('map');
+    if (this.state.suggestionsEnabled) apps.push('coach');
+    if (this.state.opticalMode !== 'clear' || this.state.zoomLevel > 1.05) apps.push('optical');
     return apps;
   }
 

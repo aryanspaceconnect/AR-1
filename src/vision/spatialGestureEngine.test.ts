@@ -590,3 +590,56 @@ test('12. Ergonomic ray projection bounds + full computeHandKinematics pipeline 
   assert.equal(out.cursor.visible, true);
   assert.ok(Number.isFinite(out.cursor.x) && Number.isFinite(out.cursor.y));
 });
+
+test('13. Deliberate double-pinch emits double_pinch while slow or far-apart pinches stay single clicks', () => {
+  const engine = new SpatialGestureEngine();
+  const events: SpatialGestureEvent[] = [];
+  let t = 0;
+
+  // Warm up
+  for (let i = 0; i < 10; i++) {
+    t += 20;
+    engine.update([makeSyntheticHandFrame({ centerX: 0.5, centerY: 0.52, pinchAperture: 0.9, timestampMs: t })], t);
+  }
+
+  // First crisp pinch (100ms hold + clean open release)
+  for (const ap of [0.24, 0.22, 0.20, 0.20, 0.22, 0.72, 0.88, 0.92]) {
+    t += 20;
+    events.push(
+      ...engine.update([makeSyntheticHandFrame({ centerX: 0.5, centerY: 0.52, pinchAperture: ap, timestampMs: t })], t).events,
+    );
+  }
+
+  // Brief open gap (~100ms) then second crisp pinch at same position
+  for (let i = 0; i < 4; i++) {
+    t += 20;
+    events.push(
+      ...engine.update([makeSyntheticHandFrame({ centerX: 0.505, centerY: 0.52, pinchAperture: 0.92, timestampMs: t })], t).events,
+    );
+  }
+  for (const ap of [0.24, 0.22, 0.20, 0.20, 0.22, 0.75, 0.90, 0.92]) {
+    t += 20;
+    events.push(
+      ...engine.update([makeSyntheticHandFrame({ centerX: 0.505, centerY: 0.52, pinchAperture: ap, timestampMs: t })], t).events,
+    );
+  }
+
+  const doublePinches = events.filter((e) => e.type === 'double_pinch');
+  assert.equal(doublePinches.length, 1, `Expected exactly 1 double_pinch, got ${JSON.stringify(events)}`);
+
+  // Slow distant pinch 900ms later must NOT trigger double_pinch
+  for (let i = 0; i < 45; i++) {
+    t += 20;
+    engine.update([makeSyntheticHandFrame({ centerX: 0.72, centerY: 0.45, pinchAperture: 0.9, timestampMs: t })], t);
+  }
+  const lateEvents: SpatialGestureEvent[] = [];
+  for (const ap of [0.24, 0.22, 0.20, 0.20, 0.22, 0.75, 0.90, 0.92]) {
+    t += 20;
+    lateEvents.push(
+      ...engine.update([makeSyntheticHandFrame({ centerX: 0.72, centerY: 0.45, pinchAperture: ap, timestampMs: t })], t).events,
+    );
+  }
+  assert.equal(lateEvents.filter((e) => e.type === 'double_pinch').length, 0);
+  assert.equal(lateEvents.filter((e) => e.type === 'pinch_click').length, 1);
+});
+

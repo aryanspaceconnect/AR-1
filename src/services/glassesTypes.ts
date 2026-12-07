@@ -1,3 +1,5 @@
+import type { AddresseeRoute, OpticalMode } from './addresseeEngine.ts';
+
 export type GlassesContextIntent =
   | 'conversation_reply'
   | 'navigation_map'
@@ -5,7 +7,7 @@ export type GlassesContextIntent =
   | 'quick_action'
   | 'stay_silent';
 
-export type SpatialAppId = 'map' | 'coach' | 'lens';
+export type SpatialAppId = 'map' | 'coach' | 'optical';
 
 export interface GlassesDecisionRequest {
   transcript: string;
@@ -37,6 +39,61 @@ export interface GlassesDecisionResponse {
   };
 }
 
+export interface AddresseeDecisionRequest {
+  utterance: string;
+  recentTurns?: Array<{ speaker: 'user' | 'assistant' | 'other'; text: string }>;
+  personInView?: boolean;
+  activeVoiceSession?: boolean;
+  frameBase64?: string;
+}
+
+export interface AddresseeDecisionResponse {
+  timestamp: number;
+  latencyMs: number;
+  addressedToAi: {
+    probability: number;
+    confidence: number;
+    passed: boolean;
+  };
+  route: {
+    choice: AddresseeRoute;
+    confidence: number;
+    probabilities: Record<string, number>;
+  };
+}
+
+export interface OpticalDecisionRequest {
+  meanLuma: number;
+  darkPixelRatio: number;
+  edgeContrast: number;
+  estimatedLux: number;
+  currentMode: OpticalMode;
+  currentZoom: number;
+  userQuery?: string;
+  frameBase64?: string;
+}
+
+export interface OpticalDecisionResponse {
+  timestamp: number;
+  latencyMs: number;
+  isDarkEnvironment: {
+    probability: number;
+    confidence: number;
+    passed: boolean;
+  };
+  recommendedMode: {
+    choice: OpticalMode;
+    confidence: number;
+    probabilities: Record<string, number>;
+  };
+  autoZoomNeeded: {
+    probability: number;
+    confidence: number;
+    passed: boolean;
+  };
+  recommendedZoom: number;
+}
+
 export interface ConversationSuggestionChip {
   id: string;
   text: string;
@@ -59,9 +116,18 @@ export interface GlassesSuggestionResponse {
   suggestedPlaceQuery?: string | null;
 }
 
+export type LiveToolName =
+  | 'navigate_to_place'
+  | 'end_navigation'
+  | 'set_optical_mode'
+  | 'set_camera_zoom'
+  | 'switch_camera'
+  | 'toggle_torch'
+  | 'toggle_conversation_coach';
+
 export interface LiveToolAction {
   id: string;
-  name: 'open_spatial_map' | 'toggle_conversation_coach' | 'toggle_vision_lens';
+  name: LiveToolName;
   args: Record<string, unknown>;
 }
 

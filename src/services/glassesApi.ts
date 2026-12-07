@@ -1,40 +1,56 @@
 import type {
+  AddresseeDecisionRequest,
+  AddresseeDecisionResponse,
   GlassesDecisionRequest,
   GlassesDecisionResponse,
   GlassesSuggestionRequest,
   GlassesSuggestionResponse,
+  OpticalDecisionRequest,
+  OpticalDecisionResponse,
 } from './glassesTypes.ts';
 
-export async function requestGlassesDecision(
+async function postJson<TReq, TRes>(
+  url: string,
+  payload: TReq,
+  signal?: AbortSignal,
+): Promise<TRes> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ message: 'Request failed' }));
+    throw new Error(err.message || `Request failed (${res.status})`);
+  }
+  return (await res.json()) as TRes;
+}
+
+export function requestGlassesDecision(
   payload: GlassesDecisionRequest,
   signal?: AbortSignal,
 ): Promise<GlassesDecisionResponse> {
-  const res = await fetch('/api/glasses/decide', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal,
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ message: 'Decision request failed' }));
-    throw new Error(err.message || `Decision request failed (${res.status})`);
-  }
-  return (await res.json()) as GlassesDecisionResponse;
+  return postJson('/api/glasses/decide', payload, signal);
 }
 
-export async function requestGlassesSuggestions(
+export function requestAddresseeDecision(
+  payload: AddresseeDecisionRequest,
+  signal?: AbortSignal,
+): Promise<AddresseeDecisionResponse> {
+  return postJson('/api/glasses/addressee', payload, signal);
+}
+
+export function requestOpticalDecision(
+  payload: OpticalDecisionRequest,
+  signal?: AbortSignal,
+): Promise<OpticalDecisionResponse> {
+  return postJson('/api/glasses/optical-decide', payload, signal);
+}
+
+export function requestGlassesSuggestions(
   payload: GlassesSuggestionRequest,
   signal?: AbortSignal,
 ): Promise<GlassesSuggestionResponse> {
-  const res = await fetch('/api/glasses/suggest', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal,
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ message: 'Suggestion request failed' }));
-    throw new Error(err.message || `Suggestion request failed (${res.status})`);
-  }
-  return (await res.json()) as GlassesSuggestionResponse;
+  return postJson('/api/glasses/suggest', payload, signal);
 }

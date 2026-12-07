@@ -6,7 +6,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Modality, Type } from '@google/genai';
+import type { AddresseeRoute, OpticalMode } from './src/services/addresseeEngine.ts';
 import type {
+  AddresseeDecisionResponse,
   ConversationSuggestionChip,
   GlassesContextIntent,
   GlassesDecisionRequest,
@@ -15,6 +17,8 @@ import type {
   GlassesSuggestionResponse,
   LiveClientMessage,
   LiveServerMessage,
+  LiveToolName,
+  OpticalDecisionResponse,
   SpatialAppId,
 } from './src/services/glassesTypes.ts';
 
@@ -32,7 +36,27 @@ const VALID_INTENTS = new Set<GlassesContextIntent>([
   'stay_silent',
 ]);
 
-const VALID_APPS = new Set<SpatialAppId>(['map', 'coach', 'lens']);
+const VALID_APPS = new Set<SpatialAppId>(['map', 'coach', 'optical']);
+
+const VALID_ADDRESSEE_ROUTES = new Set<AddresseeRoute>([
+  'ai_assistant',
+  'camera_control',
+  'navigation',
+  'human_conversation',
+  'ambient_ignore',
+]);
+
+const VALID_OPTICAL_MODES = new Set<OpticalMode>(['clear', 'night_thermal', 'depth_edge']);
+
+const VALID_LIVE_TOOLS = new Set<LiveToolName>([
+  'navigate_to_place',
+  'end_navigation',
+  'set_optical_mode',
+  'set_camera_zoom',
+  'switch_camera',
+  'toggle_torch',
+  'toggle_conversation_coach',
+]);
 
 const URGENCY_RUBRIC = [
   'Ambient silence: no conversational prompt, question, or visual cue warrants interrupting the wearer.',
@@ -329,6 +353,285 @@ export function createApp() {
     }
   });
 
+  // Calibrated Stage 2 Addressee Disambiguation (AI-addressed vs. Human-conversation) via gemini-decision-1
+  app.post('/api/glasses/addressee', async (req: Request, res: Response) => {
+    const startedAt = Date.now();
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const utterance = sanitizeText(body.utterance, 600);
+    if (!utterance) {
+      res.status(400).json({ error: 'INVALID_PAYLOAD', message: 'Utterance text is required.' });
+      return;
+    }
+
+    const ai = getV1BetaAi();
+    if (!ai) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY_MISSING',
+        message: 'GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    const recentTurns = sanitizeRecentTurns(body.recentTurns);
+    const frameBase64 = sanitizeBase64(body.frameBase64);
+    const inputBlocks: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image'; data: string; mime_type: 'image/jpeg'; resolution: 'low' }
+    > = [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          task: 'Determine whether the smart glasses wearer is speaking TO their AI glasses or TO another human being.',
+          utterance,
+          recentTurns,
+          personInView: Boolean(body.personInView),
+          activeVoiceSession: Boolean(body.activeVoiceSession),
+        }),
+      },
+    ];
+
+    if (frameBase64) {
+      inputBlocks.push({
+        type: 'image',
+        data: frameBase64,
+        mime_type: 'image/jpeg',
+        resolution: 'low',
+      });
+    }
+
+    try {
+      const response = await ai.decisions.create({
+        model: 'gemini-decision-1',
+        input: inputBlocks,
+        questions: {
+          addressed_to_ai: {
+            type: 'noul',
+            instructions:
+              'Is the wearer speaking directly to their personal AI smart glasses assistant (rather than talking to another human nearby)?',
+            criteria: {
+              true_description:
+                'Wearer asks for personal digital data (calendar, schedule, reminders, messages), factual/visual world info, navigation directions, or camera/glasses control (e.g. "Hey, what is in my calendar today? Can you please tell me?", "Zoom in on that sign", "What building is that?").',
+              false_description:
+                'Wearer is conversing socially or practically with another human being (e.g. "Hey, are you free today?", "Did you eat yet?", "What do you think?", "Nice to meet you"), or mumbling filler noise.',
+            },
+          },
+          speech_route: {
+            type: 'choice',
+            instructions:
+              'Classify the exact addressee and action channel for this spoken utterance.',
+            criteria: {
+              ai_assistant:
+                'Spoken to the AI assistant for information, personal calendar/tasks, visual identification, or live Q&A.',
+              camera_control:
+                'Spoken to control the eyewear optics: thermal/night vision, depth sensor, zoom, focus, flashlight, or switching front/back camera.',
+              navigation:
+                'Spoken to start, update, or stop turn-by-turn route navigation to a place or destination.',
+              human_conversation:
+                'Spoken to another human person; AI MUST NOT interrupt aloud.',
+              ambient_ignore:
+                'Background noise, accidental fragment, or short meaningless filler.',
+            },
+          },
+        },
+      });
+
+      const answers = response.answers;
+      const addrAns = answers?.addressed_to_ai;
+      const routeAns = answers?.speech_route;
+      if (addrAns?.type !== 'noul' || routeAns?.type !== 'choice') {
+        res.status(502).json({
+          error: 'UNEXPECTED_DECISION_SCHEMA',
+          message: 'Received unexpected addressee decision shape.',
+        });
+        return;
+      }
+
+      const routeChoice: AddresseeRoute = VALID_ADDRESSEE_ROUTES.has(routeAns.choice as AddresseeRoute)
+        ? (routeAns.choice as AddresseeRoute)
+        : 'human_conversation';
+
+      const result: AddresseeDecisionResponse = {
+        timestamp: Date.now(),
+        latencyMs: Date.now() - startedAt,
+        addressedToAi: {
+          probability: addrAns.noul,
+          confidence: addrAns.confidence,
+          passed: addrAns.noul >= 0.62 && routeChoice !== 'human_conversation' && routeChoice !== 'ambient_ignore',
+        },
+        route: {
+          choice: routeChoice,
+          confidence: routeAns.confidence,
+          probabilities: routeAns.probabilities,
+        },
+      };
+
+      res.json(result);
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      const status = typeof e?.status === 'number' && e.status >= 400 && e.status < 600 ? e.status : 502;
+      console.error('[Addressee Decisions error]', e?.message || err);
+      res.status(status).json({
+        error: 'ADDRESSEE_DECISION_ERROR',
+        message: 'Unable to classify speech addressee right now.',
+      });
+    }
+  });
+
+  // Calibrated Optical Darkness / Thermal / Depth-Edge & Auto-Zoom Decision via gemini-decision-1
+  app.post('/api/glasses/optical-decide', async (req: Request, res: Response) => {
+    const startedAt = Date.now();
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const meanLuma = typeof body.meanLuma === 'number' ? Math.max(0, Math.min(1, body.meanLuma)) : 0.5;
+    const darkPixelRatio =
+      typeof body.darkPixelRatio === 'number' ? Math.max(0, Math.min(1, body.darkPixelRatio)) : 0;
+    const edgeContrast =
+      typeof body.edgeContrast === 'number' ? Math.max(0, Math.min(1, body.edgeContrast)) : 0.2;
+    const estimatedLux =
+      typeof body.estimatedLux === 'number' ? Math.max(0, Math.min(50000, body.estimatedLux)) : 200;
+    const currentMode: OpticalMode = VALID_OPTICAL_MODES.has(body.currentMode as OpticalMode)
+      ? (body.currentMode as OpticalMode)
+      : 'clear';
+    const currentZoom =
+      typeof body.currentZoom === 'number' ? Math.max(1, Math.min(6, body.currentZoom)) : 1;
+    const userQuery = sanitizeText(body.userQuery, 240);
+    const frameBase64 = sanitizeBase64(body.frameBase64);
+
+    const ai = getV1BetaAi();
+    if (!ai) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY_MISSING',
+        message: 'GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    const inputBlocks: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image'; data: string; mime_type: 'image/jpeg'; resolution: 'low' }
+    > = [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          task: 'Smart glasses optical adaptation controller (dark-room thermal/depth navigation + AI auto-zoom).',
+          photometry: {
+            meanLuma: Number(meanLuma.toFixed(3)),
+            darkPixelRatio: Number(darkPixelRatio.toFixed(3)),
+            edgeContrast: Number(edgeContrast.toFixed(3)),
+            estimatedLux,
+          },
+          currentMode,
+          currentZoom,
+          userQuery: userQuery || undefined,
+        }),
+      },
+    ];
+
+    if (frameBase64) {
+      inputBlocks.push({
+        type: 'image',
+        data: frameBase64,
+        mime_type: 'image/jpeg',
+        resolution: 'low',
+      });
+    }
+
+    try {
+      const response = await ai.decisions.create({
+        model: 'gemini-decision-1',
+        input: inputBlocks,
+        questions: {
+          is_dark_environment: {
+            type: 'noul',
+            instructions:
+              'Is the wearer currently in a dark or very low-light environment where enhanced night/thermal or depth-edge vision would help them navigate safely?',
+            criteria: {
+              true_description:
+                'Mean luminance is very low (< 0.22), dark shadow ratio is high (> 0.55), estimated lux < 35, or the camera image is visibly dim/dark indoors or outdoors at night.',
+              false_description:
+                'Scene is adequately lit (normal indoor lighting or daylight) where clear unobstructed glass is best.',
+            },
+          },
+          recommended_optical_mode: {
+            type: 'choice',
+            instructions:
+              'Select the optimal real-time smart glasses optical view mode for the current light and scene geometry.',
+            criteria: {
+              clear: 'Well-lit environment where natural clear camera passthrough provides maximum clarity.',
+              night_thermal:
+                'Dark or near-dark environment where thermal shadow-boost night vision reveals warm figures, doorways, and paths.',
+              depth_edge:
+                'Low-light or obstacle-rich interior where crisp structural depth-edge contours help avoid furniture, stairs, and edges.',
+            },
+          },
+          auto_zoom_needed: {
+            type: 'noul',
+            instructions:
+              'Should the smart glasses automatically zoom in slightly (e.g. 2.2x-3.0x) right now to help read distant text, signs, labels, or small details?',
+            criteria: {
+              true_description:
+                'Wearer asked to read/zoom/focus on a distant sign, label, menu, or object, OR the frame clearly shows small distant signage/text in center view.',
+              false_description:
+                'Wearer is walking normally, looking around generally, or already zoomed closely.',
+            },
+          },
+        },
+      });
+
+      const answers = response.answers;
+      const darkAns = answers?.is_dark_environment;
+      const modeAns = answers?.recommended_optical_mode;
+      const zoomAns = answers?.auto_zoom_needed;
+
+      if (darkAns?.type !== 'noul' || modeAns?.type !== 'choice' || zoomAns?.type !== 'noul') {
+        res.status(502).json({
+          error: 'UNEXPECTED_DECISION_SCHEMA',
+          message: 'Received unexpected optical decision shape.',
+        });
+        return;
+      }
+
+      const modeChoice: OpticalMode = VALID_OPTICAL_MODES.has(modeAns.choice as OpticalMode)
+        ? (modeAns.choice as OpticalMode)
+        : darkAns.noul >= 0.58
+          ? 'night_thermal'
+          : 'clear';
+
+      const autoZoomPassed = zoomAns.noul >= 0.65;
+      const recommendedZoom = autoZoomPassed ? Math.min(3.2, Math.max(2.2, currentZoom + 1.2)) : 1.0;
+
+      const result: OpticalDecisionResponse = {
+        timestamp: Date.now(),
+        latencyMs: Date.now() - startedAt,
+        isDarkEnvironment: {
+          probability: darkAns.noul,
+          confidence: darkAns.confidence,
+          passed: darkAns.noul >= 0.58,
+        },
+        recommendedMode: {
+          choice: modeChoice,
+          confidence: modeAns.confidence,
+          probabilities: modeAns.probabilities,
+        },
+        autoZoomNeeded: {
+          probability: zoomAns.noul,
+          confidence: zoomAns.confidence,
+          passed: autoZoomPassed,
+        },
+        recommendedZoom,
+      };
+
+      res.json(result);
+    } catch (err: unknown) {
+      const e = err as { status?: number; message?: string };
+      const status = typeof e?.status === 'number' && e.status >= 400 && e.status < 600 ? e.status : 502;
+      console.error('[Optical Decisions error]', e?.message || err);
+      res.status(status).json({
+        error: 'OPTICAL_DECISION_ERROR',
+        message: 'Unable to evaluate optical adaptation right now.',
+      });
+    }
+  });
+
   // Real-time ultra-concise Conversation Coach reply suggestions & visual insights (gemini-4-hydrogen)
   app.post('/api/glasses/suggest', async (req: Request, res: Response) => {
     const startedAt = Date.now();
@@ -526,28 +829,85 @@ function attachLiveVoiceBridge(server: http.Server): void {
             proactiveVideo: true,
           },
           systemInstruction:
-            'You are AURA, a real-time spatial AI inside minimalist smart glasses. You see through the wearer’s live camera and hear their voice continuously. Speak concisely in 1-2 natural spoken sentences—never lecture or read markdown. When the user asks to navigate, find a place, open the map, toggle conversation suggestions, or scan objects visually, call the appropriate tool immediately.',
+            'You are AURA, the hands-free voice and optical intelligence inside minimalist smart glasses. CRITICAL ADDRESSEE RULE: If the wearer is clearly talking to another human person (e.g. "Hey, are you free today?", "Did you eat yet?", "Nice to meet you"), stay completely silent and do NOT interrupt. Respond ONLY when the wearer addresses you (e.g. "Hey Aura...", "What is in my calendar today?", visual/factual questions, navigation, or camera commands). Keep spoken answers to 1-2 crisp natural sentences. Immediately invoke tools for thermal/night vision, depth-edge sensor, optical zoom, Tesla-style route navigation, flashlight, front/back camera switching, or whisper suggestions.',
           tools: [
             {
               functionDeclarations: [
                 {
-                  name: 'open_spatial_map',
+                  name: 'navigate_to_place',
                   description:
-                    'Open the floating spatial Google Map window and optionally search for a place or destination.',
+                    'Start minimalist turn-by-turn eyewear navigation to a destination, cafe, address, or landmark.',
                   parameters: {
                     type: Type.OBJECT,
                     properties: {
-                      query: {
+                      destination: {
                         type: Type.STRING,
-                        description: 'Optional place, cafe, landmark, or address to search on the map.',
+                        description: 'Destination name, place, or address to navigate toward.',
                       },
                     },
+                    required: ['destination'],
                   },
                 },
                 {
-                  name: 'toggle_conversation_coach',
+                  name: 'end_navigation',
+                  description: 'Stop active turn-by-turn navigation and clear the navigation HUD.',
+                  parameters: {
+                    type: Type.OBJECT,
+                    properties: {},
+                  },
+                },
+                {
+                  name: 'set_optical_mode',
                   description:
-                    'Turn live conversational reply suggestions on or off on the smart glasses display.',
+                    'Switch the real-time eyewear camera vision mode between clear passthrough, night_thermal for dark environments, and depth_edge structural radar.',
+                  parameters: {
+                    type: Type.OBJECT,
+                    properties: {
+                      mode: {
+                        type: Type.STRING,
+                        description: 'One of: clear, night_thermal, depth_edge',
+                      },
+                    },
+                    required: ['mode'],
+                  },
+                },
+                {
+                  name: 'set_camera_zoom',
+                  description:
+                    'Smoothly zoom the eyewear optics to a target magnification between 1.0 and 6.0, or trigger AI auto-focus magnification.',
+                  parameters: {
+                    type: Type.OBJECT,
+                    properties: {
+                      zoom: {
+                        type: Type.NUMBER,
+                        description: 'Magnification factor from 1.0 (normal) up to 6.0.',
+                      },
+                      autoFocus: {
+                        type: Type.BOOLEAN,
+                        description: 'If true, lock optical focus at center view.',
+                      },
+                    },
+                    required: ['zoom'],
+                  },
+                },
+                {
+                  name: 'switch_camera',
+                  description:
+                    'Switch between back world-facing camera (environment), front face camera (selfie), or dual-camera mode.',
+                  parameters: {
+                    type: Type.OBJECT,
+                    properties: {
+                      mode: {
+                        type: Type.STRING,
+                        description: 'One of: environment, selfie, dual',
+                      },
+                    },
+                    required: ['mode'],
+                  },
+                },
+                {
+                  name: 'toggle_torch',
+                  description: 'Turn the rear camera flashlight/torch on or off in dark environments.',
                   parameters: {
                     type: Type.OBJECT,
                     properties: {
@@ -557,9 +917,9 @@ function attachLiveVoiceBridge(server: http.Server): void {
                   },
                 },
                 {
-                  name: 'toggle_vision_lens',
+                  name: 'toggle_conversation_coach',
                   description:
-                    'Enable or disable live visual object detection reticles over the wearer camera feed.',
+                    'Enable or disable silent whisper reply suggestions during human conversations.',
                   parameters: {
                     type: Type.OBJECT,
                     properties: {
@@ -608,12 +968,8 @@ function attachLiveVoiceBridge(server: http.Server): void {
             if (msg.toolCall?.functionCalls?.length && session) {
               const responses = [];
               for (const call of msg.toolCall.functionCalls) {
-                const name = call.name;
-                if (
-                  name === 'open_spatial_map' ||
-                  name === 'toggle_conversation_coach' ||
-                  name === 'toggle_vision_lens'
-                ) {
+                const name = call.name as LiveToolName | undefined;
+                if (name && VALID_LIVE_TOOLS.has(name)) {
                   sendWs(ws, {
                     type: 'tool_action',
                     action: {

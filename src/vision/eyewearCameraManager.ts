@@ -4,6 +4,8 @@ export interface EyewearCameraResult {
   ok: boolean;
   mode: EyewearCameraMode;
   hasDualCameras: boolean;
+  isMirrored: boolean;
+  displayTrack: MediaStreamTrack | null;
   error?: string;
 }
 
@@ -25,9 +27,16 @@ function classifyDevices(devices: MediaDeviceInfo[]) {
 
   for (const dev of allVideo) {
     const label = dev.label.toLowerCase();
-    if (!rear && (/\bback\b|\brear\b|environment|facing back/.test(label) || (label.includes('camera2') && label.includes('0')))) {
+    if (
+      !rear &&
+      (/\bback\b|\brear\b|environment|facing back/.test(label) ||
+        (label.includes('camera2') && label.includes('0')))
+    ) {
       rear = dev;
-    } else if (!front && /\bfront\b|\buser\b|facetime|integrated|selfie|facing front/.test(label)) {
+    } else if (
+      !front &&
+      /\bfront\b|\buser\b|facetime|integrated|selfie|facing front/.test(label)
+    ) {
       front = dev;
     }
   }
@@ -44,17 +53,21 @@ function classifyDevices(devices: MediaDeviceInfo[]) {
 
 /**
  * Manages live passthrough camera streams for Smart Glasses:
- * - 'selfie': front camera for both passthrough and hand tracking
- * - 'environment': rear world-facing camera for true see-through eyewear passthrough
+ * - 'environment' (DEFAULT): rear world-facing camera for true see-through eyewear passthrough
+ * - 'selfie': front face-facing camera for tasks on the wearer's face
  * - 'dual': rear camera for world passthrough + front camera simultaneously for hand tracking
  */
 export class EyewearCameraManager {
   private displayStream: MediaStream | null = null;
   private trackerStream: MediaStream | null = null;
-  private activeMode: EyewearCameraMode = 'selfie';
+  private activeMode: EyewearCameraMode = 'environment';
 
   getMode(): EyewearCameraMode {
     return this.activeMode;
+  }
+
+  getDisplayTrack(): MediaStreamTrack | null {
+    return this.displayStream?.getVideoTracks()[0] ?? null;
   }
 
   async start(
@@ -67,14 +80,16 @@ export class EyewearCameraManager {
         ok: false,
         mode: this.activeMode,
         hasDualCameras: false,
+        isMirrored: false,
+        displayTrack: null,
         error: 'Camera access is unavailable in this browser.',
       };
     }
 
     this.stopAll(displayVideo, trackerVideo);
 
-    if (mode === 'selfie' || mode === 'environment') {
-      const facingMode = mode === 'environment' ? { ideal: 'environment' } : 'user';
+    if (mode === 'environment' || mode === 'selfie') {
+      const facingMode = mode === 'environment' ? { ideal: 'environment' } : { ideal: 'user' };
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
@@ -90,31 +105,42 @@ export class EyewearCameraManager {
         displayVideo.srcObject = stream;
         await displayVideo.play().catch(() => {});
 
+        const track = stream.getVideoTracks()[0] ?? null;
+        const isMirrored = mode === 'selfie';
+
         const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
         const { allVideo } = classifyDevices(devices);
-        return { ok: true, mode, hasDualCameras: allVideo.length >= 2 };
+        return {
+          ok: true,
+          mode,
+          hasDualCameras: allVideo.length >= 2,
+          isMirrored,
+          displayTrack: track,
+        };
       } catch (err: unknown) {
         return {
           ok: false,
           mode,
           hasDualCameras: false,
+          isMirrored: false,
+          displayTrack: null,
           error: this.formatError(err),
         };
       }
     }
 
-    // Dual-camera split stream
+    // Dual-camera split stream: back camera world view + front camera hand tracking
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       const { front, rear, allVideo } = classifyDevices(devices);
 
       if (allVideo.length < 2) {
-        const restored = await this.start('selfie', displayVideo, trackerVideo);
+        const restored = await this.start('environment', displayVideo, trackerVideo);
         return {
-          ok: false,
-          mode: restored.mode,
+          ...restored,
+          ok: restored.ok,
           hasDualCameras: false,
-          error: 'Dual-camera mode needs both a front and rear camera on this device.',
+          error: restored.ok ? undefined : 'Dual-camera mode needs both a front and rear camera.',
         };
       }
 
@@ -142,15 +168,19 @@ export class EyewearCameraManager {
         displayVideo.play().catch(() => {}),
       ]);
 
-      return { ok: true, mode: 'dual', hasDualCameras: true };
+      return {
+        ok: true,
+        mode: 'dual',
+        hasDualCameras: true,
+        isMirrored: false,
+        displayTrack: rearStream.getVideoTracks()[0] ?? null,
+      };
     } catch (err: unknown) {
       this.stopAll(displayVideo, trackerVideo);
-      await this.start('selfie', displayVideo, trackerVideo);
+      const fallback = await this.start('environment', displayVideo, trackerVideo);
       return {
-        ok: false,
-        mode: 'selfie',
-        hasDualCameras: false,
-        error: this.formatError(err),
+        ...fallback,
+        error: fallback.ok ? undefined : this.formatError(err),
       };
     }
   }
@@ -167,7 +197,7 @@ export class EyewearCameraManager {
   private formatError(err: unknown): string {
     if (err instanceof Error) {
       if (err.name === 'NotAllowedError') {
-        return 'Allow camera access to enable spatial eyewear passthrough and hand gestures.';
+        return 'Allow camera access for world passthrough and gesture control.';
       }
       return err.message;
     }
