@@ -7,6 +7,7 @@ export interface LiveVoiceCallbacks {
   onTurnComplete: () => void;
   onToolAction: (action: LiveToolAction) => void;
   onAudioLevels: (micLevel: number, aiLevel: number) => void;
+  onVocalSamples?: (pcm: Float32Array, sampleRate: number) => void;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -59,7 +60,7 @@ function downsampleTo16kPcm16(input: Float32Array, inputSampleRate: number): Uin
 
 /**
  * Bidirectional Gemini Live (gemini-4-live) WebSocket client with:
- * - 16kHz PCM16 microphone streaming
+ * - 16kHz PCM16 microphone streaming + vocal pitch/tone sampling
  * - 1 FPS JPEG camera passthrough streaming
  * - 24kHz gapless PCM16 playback scheduler with immediate interruption flush
  */
@@ -163,7 +164,7 @@ export class LiveVoiceClient {
       this.cleanupMedia();
       const message =
         err instanceof Error && err.name === 'NotAllowedError'
-          ? 'Microphone permission declined. Allow mic access to talk with AURA.'
+          ? 'Microphone permission declined. Allow mic access to talk with HUX.'
           : err instanceof Error
             ? err.message
             : 'Unable to start live voice.';
@@ -208,7 +209,11 @@ export class LiveVoiceClient {
       for (let i = 0; i < input.length; i++) {
         sumSq += input[i] * input[i];
       }
-      this.latestMicLevel = Math.min(1, Math.sqrt(sumSq / input.length) * 5.2);
+      const rms = Math.sqrt(sumSq / input.length);
+      this.latestMicLevel = Math.min(1, rms * 5.2);
+      if (rms > 0.015 && this.callbacks.onVocalSamples) {
+        this.callbacks.onVocalSamples(input, this.captureCtx?.sampleRate || 48000);
+      }
 
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       const pcm16Bytes = downsampleTo16kPcm16(input, this.captureCtx?.sampleRate || 48000);

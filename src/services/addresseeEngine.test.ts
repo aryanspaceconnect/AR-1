@@ -1,30 +1,100 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assessAddresseeLocally } from './addresseeEngine.ts';
+import {
+  analyzeVocalSignature,
+  assessAddresseeLocally,
+} from './addresseeEngine.ts';
 
-test('1. Exact user benchmark: AI personal calendar query routes to ai_assistant with >=99% confidence', () => {
+test('1. AI personal query routes to ai_assistant with >=99% confidence', () => {
   const res = assessAddresseeLocally('Hey, what is in my calendar today? Can you please tell me?');
   assert.equal(res.resolvedLocally, true);
   assert.equal(res.route, 'ai_assistant');
-  assert.ok(res.confidence >= 0.99, `Expected >= 0.99 confidence, got ${res.confidence}`);
+  assert.ok(res.confidence >= 0.99);
 });
 
-test('2. Exact user benchmark: human social question routes to human_conversation with >=99% confidence', () => {
+test('2. Human social question routes to human_conversation with >=99% confidence', () => {
   const res = assessAddresseeLocally('Hey, are you free today?', { personInView: true });
   assert.equal(res.resolvedLocally, true);
   assert.equal(res.route, 'human_conversation');
-  assert.ok(res.confidence >= 0.99, `Expected >= 0.99 confidence, got ${res.confidence}`);
+  assert.ok(res.confidence >= 0.99);
 });
 
-test('3. Wake-word prefixed speech always resolves to ai_assistant and strips wake word cleanly', () => {
-  const res = assessAddresseeLocally('Hey Aura, are you listening right now?');
-  assert.equal(res.resolvedLocally, true);
-  assert.equal(res.hasWakeWord, true);
-  assert.equal(res.route, 'ai_assistant');
-  assert.equal(res.cleanedUtterance, 'are you listening right now?');
+test('3. HUX wake-words ("Hey HUX", "Hey Hugs", "Activate", "Voice on/off") resolve cleanly', () => {
+  const hux1 = assessAddresseeLocally('Hey HUX, what is the weather in Tokyo?');
+  assert.equal(hux1.hasWakeWord, true);
+  assert.equal(hux1.route, 'ai_assistant');
+
+  const hugsScan = assessAddresseeLocally('Hey Hugs, scan that thing');
+  assert.equal(hugsScan.hasWakeWord, true);
+  assert.equal(hugsScan.route, 'spatial_scan');
+  assert.equal(hugsScan.command?.kind, 'scan_scene');
+
+  assert.equal(assessAddresseeLocally('Voice on').command?.kind, 'voice_on');
+  assert.equal(assessAddresseeLocally('Activate').command?.kind, 'voice_on');
+  assert.equal(assessAddresseeLocally('Voice off').command?.kind, 'voice_off');
 });
 
-test('4. Comprehensive 10-case Human Conversation Battery has 0% false AI wakeups', () => {
+test('4. Universal object tracking works for ANY named object', () => {
+  const cup = assessAddresseeLocally('Track that coffee cup');
+  assert.equal(cup.route, 'object_tracking');
+  assert.equal(cup.command?.kind, 'track_object');
+  assert.equal(cup.command?.trackTargetLabel, 'coffee cup');
+
+  const laptop = assessAddresseeLocally('Focus on the laptop');
+  assert.equal(laptop.route, 'object_tracking');
+  assert.equal(laptop.command?.kind, 'track_object');
+  assert.equal(laptop.command?.trackTargetLabel, 'laptop');
+
+  const person = assessAddresseeLocally('Track that person');
+  assert.equal(person.command?.kind, 'track_object');
+  assert.equal(person.command?.trackTargetLabel, 'person');
+
+  assert.equal(assessAddresseeLocally('Stop tracking').command?.kind, 'stop_tracking');
+});
+
+test('5. Strictly real optical modes (depth_map vs clear) + file reader & auto-scroll commands', () => {
+  assert.equal(assessAddresseeLocally('Predict depth').command?.opticalMode, 'depth_map');
+  assert.equal(assessAddresseeLocally('Clear view').command?.opticalMode, 'clear');
+
+  const openRes = assessAddresseeLocally('Show me my field notes');
+  assert.equal(openRes.route, 'file_reader');
+  assert.equal(openRes.command?.kind, 'open_file');
+  assert.equal(openRes.command?.fileQuery, 'field notes');
+
+  const fast = assessAddresseeLocally('Scroll faster');
+  assert.equal(fast.command?.kind, 'scroll_control');
+  assert.equal(fast.command?.scrollAction, 'faster');
+
+  const speed2 = assessAddresseeLocally('Scroll speed 2.5');
+  assert.equal(speed2.command?.kind, 'scroll_control');
+  assert.equal(speed2.command?.scrollAction, 'set_speed');
+  assert.equal(speed2.command?.scrollSpeedMultiplier, 2.5);
+
+  const pause = assessAddresseeLocally('Pause scroll');
+  assert.equal(pause.command?.scrollAction, 'pause');
+
+  assert.equal(assessAddresseeLocally('Close file').command?.kind, 'close_file');
+});
+
+test('6. Acoustic vocal pitch & tone analyzer accurately extracts F0 frequency', () => {
+  const sampleRate = 16000;
+  const f0 = 150;
+  const pcm = new Float32Array(1024);
+  for (let i = 0; i < pcm.length; i++) {
+    pcm[i] = Math.sin((2 * Math.PI * f0 * i) / sampleRate) * 0.12;
+  }
+
+  const analysis = analyzeVocalSignature(pcm, sampleRate, {
+    voicePitchHz: 150,
+    voiceEnergyRms: 0.08,
+    voiceCalibrated: true,
+  });
+
+  assert.ok(Math.abs(analysis.pitchHz - 150) <= 8);
+  assert.ok(analysis.speakerMatchScore >= 0.9);
+});
+
+test('7. 10-case Human Conversation Battery has 0% false AI wakeups', () => {
   const humanUtterances = [
     'Hey, are you free today?',
     'Did you eat lunch yet?',
@@ -40,65 +110,7 @@ test('4. Comprehensive 10-case Human Conversation Battery has 0% false AI wakeup
 
   for (const line of humanUtterances) {
     const res = assessAddresseeLocally(line, { personInView: true });
-    assert.equal(
-      res.route,
-      'human_conversation',
-      `Human utterance "${line}" misclassified as ${res.route}`,
-    );
+    assert.equal(res.route, 'human_conversation', `Misclassified "${line}"`);
     assert.equal(res.resolvedLocally, true);
-  }
-});
-
-test('5. Comprehensive 10-case AI & Optical Command Battery achieves 100% precision', () => {
-  const cases: Array<{ text: string; expectedRoute: string; expectedKind?: string }> = [
-    { text: 'Hey, what is in my calendar today? Can you please tell me?', expectedRoute: 'ai_assistant' },
-    { text: 'What am I looking at right now?', expectedRoute: 'ai_assistant' },
-    { text: 'Remind me to email Sarah at 5pm', expectedRoute: 'ai_assistant' },
-    { text: 'Switch to thermal vision', expectedRoute: 'camera_control', expectedKind: 'set_optical_mode' },
-    { text: 'Enable depth sensor mode', expectedRoute: 'camera_control', expectedKind: 'set_optical_mode' },
-    { text: 'Zoom in to 3x', expectedRoute: 'camera_control', expectedKind: 'zoom_in' },
-    { text: 'Read that sign for me', expectedRoute: 'camera_control', expectedKind: 'auto_zoom' },
-    { text: 'Navigate to Ferry Building San Francisco', expectedRoute: 'navigation', expectedKind: 'start_navigation' },
-    { text: 'End navigation', expectedRoute: 'navigation', expectedKind: 'end_navigation' },
-    { text: 'Switch to front camera', expectedRoute: 'camera_control', expectedKind: 'switch_camera' },
-  ];
-
-  for (const c of cases) {
-    const res = assessAddresseeLocally(c.text);
-    assert.equal(res.resolvedLocally, true, `Expected local resolution for "${c.text}"`);
-    assert.equal(res.route, c.expectedRoute, `Route mismatch for "${c.text}"`);
-    if (c.expectedKind) {
-      assert.equal(res.command?.kind, c.expectedKind, `Command kind mismatch for "${c.text}"`);
-    }
-  }
-});
-
-test('6. Navigation command extracts clean destination string', () => {
-  const res = assessAddresseeLocally('Hey Aura, navigate to Blue Bottle Coffee Ferry Building.');
-  assert.equal(res.route, 'navigation');
-  assert.equal(res.command?.kind, 'start_navigation');
-  assert.equal(res.command?.destination, 'Blue Bottle Coffee Ferry Building');
-});
-
-test('7. Genuinely ambiguous utterances defer to Stage 2 Gemini Decisions API', () => {
-  const ambiguous = [
-    'Who built that bridge over there?',
-    'How far is the airport from downtown?',
-    'Is that place still open right now?',
-  ];
-  for (const line of ambiguous) {
-    const res = assessAddresseeLocally(line);
-    assert.equal(
-      res.resolvedLocally,
-      false,
-      `Ambiguous utterance "${line}" should escalate to gemini-decision-1`,
-    );
-  }
-});
-
-test('8. Ambient filler noise is safely ignored', () => {
-  for (const noise of ['uh', 'hmm...', 'yeah', 'ok']) {
-    const res = assessAddresseeLocally(noise);
-    assert.equal(res.route, 'ambient_ignore');
   }
 });

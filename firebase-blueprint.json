@@ -1,0 +1,271 @@
+{
+  "entities": {
+    "HuxUserProfile": {
+      "title": "HuxUserProfile",
+      "description": "Personalized HUX eyewear profile including voice acoustic signature and eye-comfort notification zone.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated user UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User full or first name",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "preferredAddress": {
+          "type": "string",
+          "description": "How HUX addresses the user",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "eyeComfortZone": {
+          "type": "string",
+          "description": "Preferred notification and HUD placement zone for eye comfort",
+          "enum": ["top-center", "top-right", "top-left", "center-right", "bottom-center"],
+          "minLength": 6,
+          "maxLength": 24
+        },
+        "hudOpacity": {
+          "type": "number",
+          "description": "Translucent HUD opacity from 0.2 to 1.0"
+        },
+        "voicePitchHz": {
+          "type": "number",
+          "description": "Calibrated user fundamental voice frequency in Hz"
+        },
+        "voiceEnergyRms": {
+          "type": "number",
+          "description": "Calibrated baseline vocal RMS amplitude"
+        },
+        "voiceCalibrated": {
+          "type": "boolean",
+          "description": "Whether the user voice signature has been enrolled"
+        },
+        "onboardingCompleted": {
+          "type": "boolean",
+          "description": "Whether initial HUX personalization protocol completed"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "preferredAddress",
+        "eyeComfortZone",
+        "hudOpacity",
+        "voicePitchHz",
+        "voiceEnergyRms",
+        "voiceCalibrated",
+        "onboardingCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HuxWorkspaceFile": {
+      "title": "HuxWorkspaceFile",
+      "description": "Persistent file or live executable code artifact created or managed by the HUX agent.",
+      "type": "object",
+      "properties": {
+        "fileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "language": {
+          "type": "string",
+          "enum": ["html", "svg", "javascript", "typescript", "python", "markdown", "json", "css"],
+          "minLength": 2,
+          "maxLength": 20
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60000
+        },
+        "opacity": {
+          "type": "number",
+          "description": "Display panel transparency between 0.15 and 1.0"
+        },
+        "pinnedToHud": {
+          "type": "boolean",
+          "description": "Whether this file or live code artifact is projected onto the HUD"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "fileId",
+        "ownerId",
+        "name",
+        "language",
+        "content",
+        "opacity",
+        "pinnedToHud",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HuxMessageItem": {
+      "title": "HuxMessageItem",
+      "description": "User message or voice note stored and dispatched by HUX.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipient": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "tone": {
+          "type": "string",
+          "enum": ["calm", "urgent", "focused", "casual"],
+          "minLength": 4,
+          "maxLength": 16
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "sent", "archived"],
+          "minLength": 4,
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messageId",
+        "ownerId",
+        "recipient",
+        "body",
+        "tone",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HuxMemoryItem": {
+      "title": "HuxMemoryItem",
+      "description": "Persistent agent memory entry storing scanned objects, spatial facts, and wearer preferences.",
+      "type": "object",
+      "properties": {
+        "memoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "category": {
+          "type": "string",
+          "enum": ["scan", "fact", "preference", "note"],
+          "minLength": 4,
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "memoryId",
+        "ownerId",
+        "subject",
+        "summary",
+        "category",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/HuxUserProfile" },
+      "description": "Root user profile document keyed by authenticated userId."
+    },
+    "/users/{userId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/HuxWorkspaceFile" },
+      "description": "User files, interactive spatial HTML/SVG overlays, and code artifacts."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/HuxMessageItem" },
+      "description": "User messages and voice dispatches."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/HuxMemoryItem" },
+      "description": "Persistent agent memories from scans, conversations, and preferences."
+    }
+  }
+}

@@ -1,0 +1,466 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Phase 3: Hardened Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Pillar 1: Master Gate parent verification for subcollections
+    function hasValidParentProfile(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // Pillar 2: Standalone Validation Blueprints (synchronized verbatim with firebase-blueprint.json)
+    function isValidHuxUserProfile(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'displayName',
+          'preferredAddress',
+          'eyeComfortZone',
+          'hudOpacity',
+          'voicePitchHz',
+          'voiceEnergyRms',
+          'voiceCalibrated',
+          'onboardingCompleted',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'displayName',
+          'preferredAddress',
+          'eyeComfortZone',
+          'hudOpacity',
+          'voicePitchHz',
+          'voiceEnergyRms',
+          'voiceCalibrated',
+          'onboardingCompleted',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId == request.auth.uid &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 80 &&
+        data.preferredAddress is string &&
+        data.preferredAddress.size() >= 1 &&
+        data.preferredAddress.size() <= 80 &&
+        data.eyeComfortZone is string &&
+        data.eyeComfortZone.size() >= 6 &&
+        data.eyeComfortZone.size() <= 24 &&
+        (
+          data.eyeComfortZone == 'top-center' ||
+          data.eyeComfortZone == 'top-right' ||
+          data.eyeComfortZone == 'top-left' ||
+          data.eyeComfortZone == 'center-right' ||
+          data.eyeComfortZone == 'bottom-center'
+        ) &&
+        data.hudOpacity is number &&
+        data.hudOpacity >= 0.2 &&
+        data.hudOpacity <= 1.0 &&
+        data.voicePitchHz is number &&
+        data.voicePitchHz >= 50 &&
+        data.voicePitchHz <= 450 &&
+        data.voiceEnergyRms is number &&
+        data.voiceEnergyRms >= 0.0 &&
+        data.voiceEnergyRms <= 1.0 &&
+        data.voiceCalibrated is bool &&
+        data.onboardingCompleted is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHuxWorkspaceFile(data, fileId) {
+      return data.keys().hasAll([
+          'fileId',
+          'ownerId',
+          'name',
+          'language',
+          'content',
+          'opacity',
+          'pinnedToHud',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'fileId',
+          'ownerId',
+          'name',
+          'language',
+          'content',
+          'opacity',
+          'pinnedToHud',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.fileId is string &&
+        data.fileId.size() >= 1 &&
+        data.fileId.size() <= 128 &&
+        data.fileId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.fileId == fileId &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 120 &&
+        data.language is string &&
+        data.language.size() >= 2 &&
+        data.language.size() <= 20 &&
+        (
+          data.language == 'html' ||
+          data.language == 'svg' ||
+          data.language == 'javascript' ||
+          data.language == 'typescript' ||
+          data.language == 'python' ||
+          data.language == 'markdown' ||
+          data.language == 'json' ||
+          data.language == 'css'
+        ) &&
+        data.content is string &&
+        data.content.size() >= 1 &&
+        data.content.size() <= 60000 &&
+        data.opacity is number &&
+        data.opacity >= 0.15 &&
+        data.opacity <= 1.0 &&
+        data.pinnedToHud is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHuxMessageItem(data, messageId) {
+      return data.keys().hasAll([
+          'messageId',
+          'ownerId',
+          'recipient',
+          'body',
+          'tone',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'messageId',
+          'ownerId',
+          'recipient',
+          'body',
+          'tone',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.messageId is string &&
+        data.messageId.size() >= 1 &&
+        data.messageId.size() <= 128 &&
+        data.messageId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.messageId == messageId &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId == request.auth.uid &&
+        data.recipient is string &&
+        data.recipient.size() >= 1 &&
+        data.recipient.size() <= 100 &&
+        data.body is string &&
+        data.body.size() >= 1 &&
+        data.body.size() <= 2000 &&
+        data.tone is string &&
+        data.tone.size() >= 4 &&
+        data.tone.size() <= 16 &&
+        (
+          data.tone == 'calm' ||
+          data.tone == 'urgent' ||
+          data.tone == 'focused' ||
+          data.tone == 'casual'
+        ) &&
+        data.status is string &&
+        data.status.size() >= 4 &&
+        data.status.size() <= 16 &&
+        (
+          data.status == 'draft' ||
+          data.status == 'sent' ||
+          data.status == 'archived'
+        ) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHuxMemoryItem(data, memoryId) {
+      return data.keys().hasAll([
+          'memoryId',
+          'ownerId',
+          'subject',
+          'summary',
+          'category',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memoryId',
+          'ownerId',
+          'subject',
+          'summary',
+          'category',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.memoryId is string &&
+        data.memoryId.size() >= 1 &&
+        data.memoryId.size() <= 128 &&
+        data.memoryId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.memoryId == memoryId &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId == request.auth.uid &&
+        data.subject is string &&
+        data.subject.size() >= 1 &&
+        data.subject.size() <= 120 &&
+        data.summary is string &&
+        data.summary.size() >= 1 &&
+        data.summary.size() <= 2000 &&
+        data.category is string &&
+        data.category.size() >= 4 &&
+        data.category.size() <= 16 &&
+        (
+          data.category == 'scan' ||
+          data.category == 'fact' ||
+          data.category == 'preference' ||
+          data.category == 'note'
+        ) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 1: /users/{userId}
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidHuxUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidHuxUserProfile(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Update profile personalization or voice calibration
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'preferredAddress',
+            'eyeComfortZone',
+            'hudOpacity',
+            'voicePitchHz',
+            'voiceEnergyRms',
+            'voiceCalibrated',
+            'onboardingCompleted',
+            'updatedAt'
+          ]) ||
+          // Action 2: Adjust HUD comfort & opacity only
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'eyeComfortZone',
+            'hudOpacity',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+      // Collection 2: /users/{userId}/files/{fileId}
+      match /files/{fileId} {
+        allow get: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(fileId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidParentProfile(userId);
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(fileId) &&
+          isValidHuxWorkspaceFile(incoming(), fileId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(fileId) &&
+          isValidHuxWorkspaceFile(incoming(), fileId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().fileId == existing().fileId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasValidParentProfile(userId) && (
+            // Action 1: Edit file content, name, language, or HUD display properties
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'language',
+              'content',
+              'opacity',
+              'pinnedToHud',
+              'updatedAt'
+            ]) ||
+            // Action 2: Adjust HUD opacity / pin state only
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'opacity',
+              'pinnedToHud',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(fileId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidParentProfile(userId);
+      }
+
+      // Collection 3: /users/{userId}/messages/{messageId}
+      match /messages/{messageId} {
+        allow get: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(messageId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidParentProfile(userId);
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(messageId) &&
+          isValidHuxMessageItem(incoming(), messageId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(messageId) &&
+          isValidHuxMessageItem(incoming(), messageId) &&
+          existing().status != 'archived' &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().messageId == existing().messageId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasValidParentProfile(userId) && (
+            // Action 1: Edit draft or update message status
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'recipient',
+              'body',
+              'tone',
+              'status',
+              'updatedAt'
+            ]) ||
+            // Action 2: Transition status (e.g. draft -> sent -> archived)
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(messageId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidParentProfile(userId);
+      }
+
+      // Collection 4: /users/{userId}/memories/{memoryId}
+      match /memories/{memoryId} {
+        allow get: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidParentProfile(userId);
+
+        allow list: if isVerifiedOwner(userId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidParentProfile(userId);
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isValidHuxMemoryItem(incoming(), memoryId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidParentProfile(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isValidHuxMemoryItem(incoming(), memoryId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().memoryId == existing().memoryId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasValidParentProfile(userId) && (
+            // Action 1: Update memory subject, summary, or category
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'subject',
+              'summary',
+              'category',
+              'updatedAt'
+            ]) ||
+            // Action 2: Refine summary only
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'summary',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidParentProfile(userId);
+      }
+    }
+  }
+}

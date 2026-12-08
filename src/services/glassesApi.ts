@@ -5,8 +5,14 @@ import type {
   GlassesDecisionResponse,
   GlassesSuggestionRequest,
   GlassesSuggestionResponse,
+  HuxAgentRequest,
+  HuxAgentResponse,
+  LocateObjectRequest,
+  LocateObjectResponse,
   OpticalDecisionRequest,
   OpticalDecisionResponse,
+  SpatialScanRequest,
+  SpatialScanResponse,
 } from './glassesTypes.ts';
 
 async function postJson<TReq, TRes>(
@@ -53,4 +59,25 @@ export function requestGlassesSuggestions(
   signal?: AbortSignal,
 ): Promise<GlassesSuggestionResponse> {
   return postJson('/api/glasses/suggest', payload, signal);
+}
+
+export function requestHuxAgentExecution(
+  payload: HuxAgentRequest,
+  signal?: AbortSignal,
+): Promise<HuxAgentResponse> {
+  return postJson('/api/hux/agent', payload, signal);
+}
+
+export function requestSpatialScan(
+  payload: SpatialScanRequest,
+  signal?: AbortSignal,
+): Promise<SpatialScanResponse> {
+  return postJson('/api/hux/scan', payload, signal);
+}
+
+export function requestLocateObject(
+  payload: LocateObjectRequest,
+  signal?: AbortSignal,
+): Promise<LocateObjectResponse> {
+  return postJson('/api/hux/locate', payload, signal);
 }
